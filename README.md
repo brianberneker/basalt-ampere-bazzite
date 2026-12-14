@@ -1,4 +1,4 @@
-# Basalt Ampere (RTX 30 series, sm_86) port
+# Basalt Ampere Bazzite
 
 **English** | [فارسی](README.fa.md)
 
@@ -8,12 +8,15 @@
 >
 > 19.6 GiB of weights. 62 GiB of RAM. 90 tokens per second. No cloud.
 
-![Platform](https://img.shields.io/badge/tested%20on-Ubuntu%20x86--64-orange)
+![Platform](https://img.shields.io/badge/tested%20on-Ubuntu%20%2B%20Bazzite-orange)
 ![GPU](https://img.shields.io/badge/GPU-RTX%2030%20series%20(Ampere%20sm__86)-76B900?logo=nvidia&logoColor=white)
 ![Models](https://img.shields.io/badge/validated%20models-2-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**What this repository is:** a source snapshot of Basalt with the Ampere (sm_86) port applied. The upstream project - its model list and full feature set - lives in [`README.upstream.md`](README.upstream.md); this page is the port's own record: what was measured, what changed, and the honest limits. Full port report: [`docs/ampere/README.md`](docs/ampere/README.md).
+**What this repository is:** a Bazzite-focused fork of [Basalt Ampere](https://github.com/eluguzubusi403-byte/basalt-ampere),
+which ports Basalt to Ampere (sm_86). It adds an isolated Bazzite installer without changing the engine's kernels.
+The original Basalt project and model list are described in [`README.upstream.md`](README.upstream.md); the Ampere
+port's measurements and changes are in [`docs/ampere/README.md`](docs/ampere/README.md).
 
 ## Which GPUs can run it - RTX 30 and RTX 50 series?
 
@@ -21,7 +24,7 @@
 
 | GPU | Architecture | Status with this project |
 |---|---|---|
-| **RTX 30 series** (3060, 3060 Ti, 3080, ...) | Ampere, sm_86 | ✅ Tested - Ubuntu only, with two model packs (`Qwen4-35B-A3B`, `Qwen3.8-Flash-Next`) |
+| **RTX 30 series** (3060, 3060 Ti, 3080, ...) | Ampere, sm_86 | ✅ Tested on Ubuntu with two model packs; Qwen4 also tested on Bazzite with an RTX 3090 |
 | **RTX 50 series** (5060, 5070, 5080, 5090) | Blackwell, sm_120 | ✅ Expected to work - this is Basalt's original target |
 
 - **RTX 50:** the sm_120-only paths (native FP8 MMA, TMA, PDL) are untouched - the port only opens guards below sm_90. Use the normal upstream build on a 50-series machine.
@@ -38,7 +41,7 @@
 | CPU | 2x Intel Xeon E5-2680 v4 - 28 physical cores / 56 threads, AVX2, no AVX-512 |
 | RAM | **62 GiB** - smaller than the 86.8 GB Qwen3.8 pack, so that model streams experts from disk |
 | Storage | NVMe SSD, ~2.4 GB/s measured read |
-| OS | **Ubuntu x86-64 only** - Windows on Ampere untested |
+| OS | Ubuntu x86-64 on this test box; Qwen4 also tested on Bazzite with an RTX 3090 |
 | CUDA | 13.5 toolkit (`/usr/local/cuda-13.5`) |
 | GPU power limit | 170 W |
 | Validated model packs | `Qwen4-35B-A3B-NVFP4` (34.4 GB) and `Qwen3.8-Flash-Next` (`IQ3_S` 86.8 GB / `UD-IQ3_XXS` 87.6 GB) |
@@ -124,13 +127,52 @@ The same 2-request test on a single card (8K context):
 
 ## Build on Ampere
 
+### Bazzite
+
+Bazzite's image-based host does not need a system-wide CUDA toolkit to run this fork. The installer uses a dedicated
+Ubuntu 24.04 Distrobox, leaving the host's NVIDIA driver in place. Inside it, the installer sets up CUDA 13.5, the
+compiler and Python dependencies, then builds `qwen4exp` for sm_86. It does not use the all-model build, which
+includes kernels requiring newer GPUs.
+
+On Bazzite x86-64, install the NVIDIA driver, Podman and Distrobox first; GPU 0 must be an RTX 30-series card.
+Then run:
+
+```bash
+git clone https://github.com/brianberneker/basalt-ampere-bazzite.git
+cd basalt-ampere-bazzite
+bash install-bazzite.sh
+```
+
+The installer asks for an existing Qwen4-35B-A3B `.basalt` pack or permission to download the 34.4 GB pack,
+which it verifies against the published SHA-256. Use `--model /path/to/model.basalt` to select an existing
+pack or `--download` to approve the download up front. It stores the build and config in
+`~/.local/share/basalt-bazzite` and prints the command to start the server:
+
+```bash
+distrobox enter basalt-bazzite -- "$HOME/.local/share/basalt-bazzite/bin/basalt" serve \
+  --config "$HOME/.local/share/basalt-bazzite/basalt_config.json"
+```
+
+The API listens on `http://127.0.0.1:8080`. Stop other GPU-intensive model workloads before starting it.
+Rerunning the installer with the same model reuses its container and build; it refuses to overwrite a different config.
+
+**Why the cache limit:** on the tested 24 GB RTX 3090, automatic placement kept all experts in VRAM and selected a
+TMA kernel that traps on Ampere. The generated config sets `expert-cache` to 8192 on 24 GB cards, leaving some
+experts in RAM and avoiding that path. Smaller cards use automatic placement. This is a workaround, not a kernel fix.
+The installer and real Qwen4 inference have been tested on Bazzite with an RTX 3090; other Bazzite hardware has
+not yet been validated.
+
+### Manual build
+
 ```bash
 cd basalt
-cmake -S . -B build-sm86 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=all
+cmake -S . -B build-sm86 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 -DBASALT_MODELS=qwen4exp
 cmake --build build-sm86 -j 3 --target basalt
 ```
 
-sm_86 is already in the project's architecture list (`cmake/target_arch.cmake`), and the CUDA toolkit is found through `CUDA_HOME`/`nvcc`. Details: [`docs/building.md`](docs/building.md).
+Select sm_86 explicitly: the default targets Blackwell. `qwen4exp` builds the two model families validated on Ampere;
+the all-model build includes kernels that require newer GPUs. The CUDA toolkit is found through `CUDA_HOME`/`nvcc`.
+Details: [`docs/building.md`](docs/building.md).
 
 ## Run
 
